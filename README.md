@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/rginx-logo.png" width="112" height="112" alt="rginx logo: two routes merging into one, ending at a dot">
+</p>
+
 # rginx
 
 **rginx** is a reverse proxy and static file server in the spirit of nginx,
