@@ -11,8 +11,8 @@ automatic Let's Encrypt certificates, and Prometheus / OpenTelemetry
 observability.
 
 This repository publishes the **prebuilt binaries**. The source code is
-private. The current release is **v1.0.0**, the first stable release;
-release numbers follow semantic versioning.
+private. The current release is **v1.0.1**, a fix release of 1.0, the first
+stable release line; release numbers follow semantic versioning.
 
 ![The traffic map in the admin console: live request origins drawn as arcs to the server, with blocked attacks in red](screenshots/traffic-map.gif)
 
@@ -44,6 +44,7 @@ server. Attacks that Protection blocked show in red.*
   - [Running behind another proxy or CDN](#running-behind-another-proxy-or-cdn)
   - [Logs](#logs)
   - [Admin console](#admin-console)
+  - [Admin console behind a reverse proxy](#admin-console-behind-a-reverse-proxy)
   - [Traffic map](#traffic-map)
   - [Update check](#update-check)
   - [Prometheus metrics](#prometheus-metrics)
@@ -58,8 +59,8 @@ Get the latest build from the
 
 | Platform | File |
 |---|---|
-| Linux x86_64 | `rginx-linux-v1.0.0-x86_64.tar.gz` |
-| Windows x86_64 | `rginx-windows-v1.0.0-x86_64.zip` |
+| Linux x86_64 | `rginx-linux-v1.0.1-x86_64.tar.gz` |
+| Windows x86_64 | `rginx-windows-v1.0.1-x86_64.zip` |
 
 Each archive holds the binary, a commented example config
 (`rginx.example.yaml`) and the full reference manual (`README.md`). Every
@@ -67,12 +68,12 @@ archive has a `.sha256` file next to it. Check it before you run the binary:
 
 ```bash
 # Linux
-sha256sum -c rginx-linux-v1.0.0-x86_64.tar.gz.sha256
+sha256sum -c rginx-linux-v1.0.1-x86_64.tar.gz.sha256
 ```
 
 ```powershell
 # Windows: compare with the hash in the .sha256 file
-(Get-FileHash .\rginx-windows-v1.0.0-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\rginx-windows-v1.0.1-x86_64.zip -Algorithm SHA256).Hash.ToLower()
 ```
 
 ## Quick start
@@ -80,8 +81,8 @@ sha256sum -c rginx-linux-v1.0.0-x86_64.tar.gz.sha256
 **Linux**
 
 ```bash
-tar xzf rginx-linux-v1.0.0-x86_64.tar.gz
-cd rginx-linux-v1.0.0-x86_64
+tar xzf rginx-linux-v1.0.1-x86_64.tar.gz
+cd rginx-linux-v1.0.1-x86_64
 ./rginx check-config -c rginx.example.yaml   # validate, like nginx -t
 ./rginx run -c rginx.example.yaml            # run in the foreground
 ```
@@ -89,8 +90,8 @@ cd rginx-linux-v1.0.0-x86_64
 **Windows (PowerShell)**
 
 ```powershell
-Expand-Archive .\rginx-windows-v1.0.0-x86_64.zip -DestinationPath .
-cd .\rginx-windows-v1.0.0-x86_64
+Expand-Archive .\rginx-windows-v1.0.1-x86_64.zip -DestinationPath .
+cd .\rginx-windows-v1.0.1-x86_64
 .\rginx.exe check-config -c rginx.example.yaml
 .\rginx.exe run -c rginx.example.yaml
 ```
@@ -551,6 +552,10 @@ and the map then use that IP. Untrusted peers can't spoof it.
 trusted_proxies: ["10.0.0.0/8", "203.0.113.7"]
 ```
 
+When rginx itself proxies, the upstream gets `X-Forwarded-For`,
+`X-Forwarded-Proto` and `X-Forwarded-Host` (the host the client asked for;
+an inbound one is passed on only from a trusted proxy).
+
 ### Logs
 
 ```yaml
@@ -594,6 +599,49 @@ Keep the console on loopback, or behind a VPN or firewall. Edits made in the
 console are shown as a diff and validated first, written atomically with a
 `.bak` copy, and rolled back automatically if the reload fails. The file on
 disk is always your recovery path.
+
+The console and a server can't share a TCP port: `check-config` refuses a
+server `listen` on the console's port (e.g. both on `0.0.0.0:9090`).
+
+### Admin console behind a reverse proxy
+
+To open the console as `https://admin.example.com`, keep it on loopback
+and proxy to it from a server of the same rginx:
+
+```yaml
+trusted_proxies: ["127.0.0.1", "::1"]
+
+management:
+  listen: "127.0.0.1:9091"
+  username: admin
+  password_hash: "$argon2id$..."
+
+servers:
+  - listen: ["0.0.0.0:443"]
+    server_names: ["admin.example.com"]
+    tls: { acme: true }               # or { cert: ..., key: ... }
+    settings: { waf: false }          # see below
+    locations:
+      - path: /
+        proxy: { pass: "http://127.0.0.1:9091" }
+```
+
+- The proxy rewrites `Host`, so the console checks the browser's `Origin`
+  against `X-Forwarded-Host` / `X-Forwarded-Proto` instead, and believes
+  them only from an address in `trusted_proxies`. Without that, sign-in
+  fails with "cross-site request refused".
+- Point `pass` at the `management.listen` address itself (an IP or
+  `localhost`): only then does rginx let the console's session cookie
+  through to it.
+- Protection can flag some legitimate console saves (a form value that is a
+  URL to a private address, such as an OTLP endpoint on `127.0.0.1`, or
+  config text with `<script>` or `../../`). The console already requires
+  sign-in, so `settings: { waf: false }` on its server is recommended.
+- Behind nginx instead, add nginx's address to `trusted_proxies` and either
+  keep the host (`proxy_set_header Host $host;`) or forward it
+  (`proxy_set_header X-Forwarded-Host $host;` and
+  `proxy_set_header X-Forwarded-Proto $scheme;`). Turn `proxy_buffering`
+  off for the live updates.
 
 ### Traffic map
 
