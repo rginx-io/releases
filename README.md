@@ -11,7 +11,7 @@ automatic Let's Encrypt certificates, and Prometheus / OpenTelemetry
 observability.
 
 This repository publishes the **prebuilt binaries**. The source code is
-private. The current release is **v1.0.1**, a fix release of 1.0, the first
+private. The current release is **v1.0.2**, a fix release of 1.0, the first
 stable release line; release numbers follow semantic versioning.
 
 ![The traffic map in the admin console: live request origins drawn as arcs to the server, with blocked attacks in red](screenshots/traffic-map.gif)
@@ -59,8 +59,8 @@ Get the latest build from the
 
 | Platform | File |
 |---|---|
-| Linux x86_64 | `rginx-linux-v1.0.1-x86_64.tar.gz` |
-| Windows x86_64 | `rginx-windows-v1.0.1-x86_64.zip` |
+| Linux x86_64 | `rginx-linux-v1.0.2-x86_64.tar.gz` |
+| Windows x86_64 | `rginx-windows-v1.0.2-x86_64.zip` |
 
 Each archive holds the binary, a commented example config
 (`rginx.example.yaml`) and the full reference manual (`README.md`). Every
@@ -68,12 +68,12 @@ archive has a `.sha256` file next to it. Check it before you run the binary:
 
 ```bash
 # Linux
-sha256sum -c rginx-linux-v1.0.1-x86_64.tar.gz.sha256
+sha256sum -c rginx-linux-v1.0.2-x86_64.tar.gz.sha256
 ```
 
 ```powershell
 # Windows: compare with the hash in the .sha256 file
-(Get-FileHash .\rginx-windows-v1.0.1-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\rginx-windows-v1.0.2-x86_64.zip -Algorithm SHA256).Hash.ToLower()
 ```
 
 ## Quick start
@@ -81,8 +81,8 @@ sha256sum -c rginx-linux-v1.0.1-x86_64.tar.gz.sha256
 **Linux**
 
 ```bash
-tar xzf rginx-linux-v1.0.1-x86_64.tar.gz
-cd rginx-linux-v1.0.1-x86_64
+tar xzf rginx-linux-v1.0.2-x86_64.tar.gz
+cd rginx-linux-v1.0.2-x86_64
 ./rginx check-config -c rginx.example.yaml   # validate, like nginx -t
 ./rginx run -c rginx.example.yaml            # run in the foreground
 ```
@@ -90,8 +90,8 @@ cd rginx-linux-v1.0.1-x86_64
 **Windows (PowerShell)**
 
 ```powershell
-Expand-Archive .\rginx-windows-v1.0.1-x86_64.zip -DestinationPath .
-cd .\rginx-windows-v1.0.1-x86_64
+Expand-Archive .\rginx-windows-v1.0.2-x86_64.zip -DestinationPath .
+cd .\rginx-windows-v1.0.2-x86_64
 .\rginx.exe check-config -c rginx.example.yaml
 .\rginx.exe run -c rginx.example.yaml
 ```
@@ -132,9 +132,9 @@ binary looks for `rginx.yaml` in the current directory.
   response.
 - Static files with MIME types, `Last-Modified` / `If-Modified-Since` (304),
   `index.html` and path-traversal protection.
-- Streaming reverse proxy that forwards `X-Forwarded-For`,
-  `X-Forwarded-Proto` and `Host`, with per-location connect and read
-  timeouts.
+- Streaming reverse proxy that sets `X-Forwarded-For`,
+  `X-Forwarded-Proto` and `X-Forwarded-Host` (a trusted proxy's host and
+  scheme are kept), with per-location connect and read timeouts.
 - Upstream pools with **round-robin** (smooth weighted) or **least-connections**
   balancing, per-peer weights, passive health checks (`max_fails` /
   `fail_timeout`), and failover for GET/HEAD requests.
@@ -554,7 +554,10 @@ trusted_proxies: ["10.0.0.0/8", "203.0.113.7"]
 
 When rginx itself proxies, the upstream gets `X-Forwarded-For`,
 `X-Forwarded-Proto` and `X-Forwarded-Host` (the host the client asked for;
-an inbound one is passed on only from a trusted proxy).
+an inbound one is passed on only from a trusted proxy). `X-Forwarded-Proto`
+is rginx's own scheme, unless a trusted proxy sent `http` or `https`: then
+that one, so a TLS proxy in front of a plain rginx listener still reports
+`https`.
 
 ### Logs
 
@@ -642,6 +645,10 @@ servers:
   (`proxy_set_header X-Forwarded-Host $host;` and
   `proxy_set_header X-Forwarded-Proto $scheme;`). Turn `proxy_buffering`
   off for the live updates.
+- A chain works too: nginx terminating TLS in front of a plain rginx
+  listener that proxies to the console. With nginx's address in
+  `trusted_proxies`, rginx keeps nginx's `X-Forwarded-Host` and
+  `X-Forwarded-Proto: https`, so sign-in works.
 
 ### Traffic map
 
