@@ -11,7 +11,8 @@ automatic Let's Encrypt certificates, and Prometheus / OpenTelemetry
 observability.
 
 This repository publishes the **prebuilt binaries**. The source code is
-private.
+private. The current release is **v1.0.0**, the first stable release;
+release numbers follow semantic versioning.
 
 ![The traffic map in the admin console: live request origins drawn as arcs to the server, with blocked attacks in red](screenshots/traffic-map.gif)
 
@@ -57,8 +58,8 @@ Get the latest build from the
 
 | Platform | File |
 |---|---|
-| Linux x86_64 | `rginx-linux-<version>-x86_64.tar.gz` |
-| Windows x86_64 | `rginx-windows-<version>-x86_64.zip` |
+| Linux x86_64 | `rginx-linux-v1.0.0-x86_64.tar.gz` |
+| Windows x86_64 | `rginx-windows-v1.0.0-x86_64.zip` |
 
 Each archive holds the binary, a commented example config
 (`rginx.example.yaml`) and the full reference manual (`README.md`). Every
@@ -66,12 +67,12 @@ archive has a `.sha256` file next to it. Check it before you run the binary:
 
 ```bash
 # Linux
-sha256sum -c rginx-linux-v0.7.0-x86_64.tar.gz.sha256
+sha256sum -c rginx-linux-v1.0.0-x86_64.tar.gz.sha256
 ```
 
 ```powershell
 # Windows: compare with the hash in the .sha256 file
-(Get-FileHash .\rginx-windows-v0.7.0-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\rginx-windows-v1.0.0-x86_64.zip -Algorithm SHA256).Hash.ToLower()
 ```
 
 ## Quick start
@@ -79,8 +80,8 @@ sha256sum -c rginx-linux-v0.7.0-x86_64.tar.gz.sha256
 **Linux**
 
 ```bash
-tar xzf rginx-linux-v0.7.0-x86_64.tar.gz
-cd rginx-linux-v0.7.0-x86_64
+tar xzf rginx-linux-v1.0.0-x86_64.tar.gz
+cd rginx-linux-v1.0.0-x86_64
 ./rginx check-config -c rginx.example.yaml   # validate, like nginx -t
 ./rginx run -c rginx.example.yaml            # run in the foreground
 ```
@@ -88,8 +89,8 @@ cd rginx-linux-v0.7.0-x86_64
 **Windows (PowerShell)**
 
 ```powershell
-Expand-Archive .\rginx-windows-v0.7.0-x86_64.zip -DestinationPath .
-cd .\rginx-windows-v0.7.0-x86_64
+Expand-Archive .\rginx-windows-v1.0.0-x86_64.zip -DestinationPath .
+cd .\rginx-windows-v1.0.0-x86_64
 .\rginx.exe check-config -c rginx.example.yaml
 .\rginx.exe run -c rginx.example.yaml
 ```
@@ -199,7 +200,7 @@ binary looks for `rginx.yaml` in the current directory.
 
 ## Screenshots
 
-These come from v0.7.0 running with made-up sample traffic (documentation IP
+These come from v1.0.0 running with made-up sample traffic (documentation IP
 addresses and a test GeoIP database, not real visitors).
 
 <table>
@@ -242,7 +243,8 @@ addresses and a test GeoIP database, not real visitors).
 <tr>
 <td><b>Light theme</b><br>
 <a href="screenshots/dashboard-light.png"><img src="screenshots/dashboard-light.png" alt="Dashboard in the light theme"></a></td>
-<td></td>
+<td><b>Traffic map</b>: live origins and the busiest places of the last minute<br>
+<a href="screenshots/map.png"><img src="screenshots/map.png" alt="Flat traffic map with arcs from request origins and a list of top origins per minute"></a></td>
 </tr>
 </table>
 
@@ -614,12 +616,17 @@ Without `download`, point `database` at a file you downloaded yourself.
 Client IPs are resolved on the server; the map stream is only served to
 signed-in admins.
 
-![Traffic map with arcs from the busiest origins and a list of top origins per minute](screenshots/map.png)
+![The 2D traffic map with live traffic: arcs fly in from cities around the world while the top origins counters tick](screenshots/traffic-map.gif)
 
-Below the map, **Top origins** ranks the busiest places of the last minute.
-The **2D map / 3D globe** switch shows the same traffic on a globe that spins
+Every request draws an arc from where it came from to your `home`; attacks
+show in red (blocked) or amber (detected only). Below the map, **Top
+origins** ranks the busiest places of the last minute.
+
+The **2D map / 3D globe** switch shows the same traffic on a globe. It spins
 while it's quiet and turns to your `home` location when requests arrive. You
 can drag it, or use the arrow keys.
+
+![The 3D globe spinning while traffic is quiet, then turning to centre on the home location as arcs fly in](screenshots/globe-3d.gif)
 
 ### Update check
 
