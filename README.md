@@ -4,15 +4,20 @@
 
 # rginx
 
-**rginx** is a reverse proxy and static file server in the spirit of nginx,
-written in Rust. One YAML file configures it. It comes with a built-in web
-admin console, a web application firewall, access lists, an asset cache,
-automatic Let's Encrypt certificates, and Prometheus / OpenTelemetry
+**rginx** is a reverse proxy in the spirit of nginx, written in Rust and
+organised like a proxy manager: you configure **sites**, each one some domain
+names, the backend targets they forward to, and everything that applies to
+that traffic (certificate, firewall, access list, cache, limits). One YAML
+file configures it. It comes with a built-in web admin console, a web
+application firewall, access lists, an asset cache, PEM and PFX certificates
+or automatic Let's Encrypt ones, and Prometheus / OpenTelemetry
 observability.
 
 This repository publishes the **prebuilt binaries**. The source code is
-private. The current release is **v1.0.2**, a fix release of 1.0, the first
-stable release line; release numbers follow semantic versioning.
+private. The current release is **v2.0.0**; release numbers follow semantic
+versioning. 2.0 replaced the 1.x `servers` / `upstreams` / `locations` config
+with sites: a 1.x config is refused until you convert it with
+`rginx migrate` (see [Upgrading from 1.x](#upgrading-from-1x)).
 
 ![The traffic map in the admin console: live request origins drawn as arcs to the server, with blocked attacks in red](screenshots/traffic-map.gif)
 
@@ -25,17 +30,20 @@ server. Attacks that Protection blocked show in red.*
 
 - [Download](#download)
 - [Quick start](#quick-start)
+- [Upgrading from 1.x](#upgrading-from-1x)
 - [Features](#features)
 - [Screenshots](#screenshots)
 - [How to use](#how-to-use)
   - [Configuration basics](#configuration-basics)
-  - [Static files, proxying and fixed responses](#static-files-proxying-and-fixed-responses)
-  - [Upstreams and load balancing](#upstreams-and-load-balancing)
-  - [Upstream protocols: HTTPS, h2c and gRPC](#upstream-protocols-https-h2c-and-grpc)
-  - [WebSockets](#websockets)
-  - [TLS, HTTP/2 and HTTP/3](#tls-http2-and-http3)
+  - [Sites and load balancing](#sites-and-load-balancing)
+  - [Paths](#paths)
+  - [Listeners, HTTP/2 and HTTP/3](#listeners-http2-and-http3)
+  - [Certificates: PEM and PFX](#certificates-pem-and-pfx)
+  - [HTTPS redirect](#https-redirect)
   - [Automatic certificates (Let's Encrypt)](#automatic-certificates-lets-encrypt)
-  - [Per-location settings](#per-location-settings)
+  - [Target protocols: HTTPS, h2c and gRPC](#target-protocols-https-h2c-and-grpc)
+  - [WebSockets](#websockets)
+  - [Defaults and inheritance](#defaults-and-inheritance)
   - [Rate limiting](#rate-limiting)
   - [Concurrency limiting](#concurrency-limiting)
   - [Protection (WAF)](#protection-waf)
@@ -59,8 +67,8 @@ Get the latest build from the
 
 | Platform | File |
 |---|---|
-| Linux x86_64 | `rginx-linux-v1.0.2-x86_64.tar.gz` |
-| Windows x86_64 | `rginx-windows-v1.0.2-x86_64.zip` |
+| Linux x86_64 | `rginx-linux-v2.0.0-x86_64.tar.gz` |
+| Windows x86_64 | `rginx-windows-v2.0.0-x86_64.zip` |
 
 Each archive holds the binary, a commented example config
 (`rginx.example.yaml`) and the full reference manual (`README.md`). Every
@@ -68,12 +76,12 @@ archive has a `.sha256` file next to it. Check it before you run the binary:
 
 ```bash
 # Linux
-sha256sum -c rginx-linux-v1.0.2-x86_64.tar.gz.sha256
+sha256sum -c rginx-linux-v2.0.0-x86_64.tar.gz.sha256
 ```
 
 ```powershell
 # Windows: compare with the hash in the .sha256 file
-(Get-FileHash .\rginx-windows-v1.0.2-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\rginx-windows-v2.0.0-x86_64.zip -Algorithm SHA256).Hash.ToLower()
 ```
 
 ## Quick start
@@ -81,8 +89,8 @@ sha256sum -c rginx-linux-v1.0.2-x86_64.tar.gz.sha256
 **Linux**
 
 ```bash
-tar xzf rginx-linux-v1.0.2-x86_64.tar.gz
-cd rginx-linux-v1.0.2-x86_64
+tar xzf rginx-linux-v2.0.0-x86_64.tar.gz
+cd rginx-linux-v2.0.0-x86_64
 ./rginx check-config -c rginx.example.yaml   # validate, like nginx -t
 ./rginx run -c rginx.example.yaml            # run in the foreground
 ```
@@ -90,8 +98,8 @@ cd rginx-linux-v1.0.2-x86_64
 **Windows (PowerShell)**
 
 ```powershell
-Expand-Archive .\rginx-windows-v1.0.2-x86_64.zip -DestinationPath .
-cd .\rginx-windows-v1.0.2-x86_64
+Expand-Archive .\rginx-windows-v2.0.0-x86_64.zip -DestinationPath .
+cd .\rginx-windows-v2.0.0-x86_64
 .\rginx.exe check-config -c rginx.example.yaml
 .\rginx.exe run -c rginx.example.yaml
 ```
@@ -99,14 +107,13 @@ cd .\rginx-windows-v1.0.2-x86_64
 Then, from another terminal:
 
 ```bash
-curl http://127.0.0.1:8080/health    # -> ok
+curl http://127.0.0.1:8080/    # -> 502 until a backend runs on port 9001 or 9002
 ```
 
-The example config listens on `127.0.0.1:8080` and has three locations:
-- `= /health` returns a fixed `200 ok`.
-- `/static/` serves files from `./public`.
-- `/` proxies to two backends on ports 9001 and 9002. Until something listens
-  on those ports, `/` returns `502`.
+The example config listens on `127.0.0.1:8080` and defines one site, `app`.
+It is the default site, so it answers every host name, and it proxies to two
+targets on ports 9001 and 9002, with a tighter rate limit and read timeout on
+`/api`. Until something listens on those ports, requests return `502`.
 
 Copy it to `rginx.yaml`, edit it, and run `rginx run`. Without `-c`, the
 binary looks for `rginx.yaml` in the current directory.
@@ -118,39 +125,167 @@ binary looks for `rginx.yaml` in the current directory.
 | `rginx run -c <config>` | Run the server in the foreground |
 | `rginx check-config -c <config>` | Validate the config and exit without binding any ports |
 | `rginx reload -c <config>` | Tell the running instance that uses that config file to reload it, without downtime |
+| `rginx migrate -c <old> [-o <new>] [--force]` | Convert a 1.x config to the 2.0 format (see [Upgrading from 1.x](#upgrading-from-1x)) |
 | `rginx hash-password` | Read a password from stdin and print its argon2 hash, for the admin console or an access list user |
 | `rginx geoip update -c <config>` | Download the GeoIP database once (for cron or first-time setup) |
 
+## Upgrading from 1.x
+
+rginx 2.0 changes the config file. The 1.x model, with `servers`, `upstreams`
+and the `locations` that tied them together, is replaced by sites. 2.0
+refuses a 1.x file (in `run`, `check-config`, `reload` and the console) with:
+
+```text
+this is a rginx 1.x config (servers/upstreams); convert it with: rginx migrate -c <file>
+```
+
+Convert it with `rginx migrate`, check the result, then replace the old file
+and restart:
+
+```bash
+./rginx migrate -c rginx.yaml -o rginx.2.yaml   # writes the 2.0 file, prints a report
+./rginx check-config -c rginx.2.yaml
+```
+
+Without `-o` the new YAML goes to stdout. The report always goes to stderr
+and lists every conversion. `migrate` never overwrites its input, refuses
+an existing output file unless you pass `--force`, and validates the result
+before it writes anything. Run it from the directory rginx runs in, because
+certificate paths are relative to it.
+
+**What it converts:**
+- Listen addresses become one `listen:` block.
+- Each server with a proxy location becomes a site.
+- Its `/` upstream becomes the site's targets, and its other proxy locations
+  become paths.
+- TLS cert/key pairs become named certificates, and `tls: { acme: ... }`
+  becomes `certificate: acme`.
+- A plain-HTTP server that only redirected to HTTPS becomes
+  `force_https: true`.
+- Settings move to their new names: `waf` becomes `protection`, `websocket`
+  becomes `websockets`, and `cache_assets` becomes `cache`. The rate,
+  connection and body-size limits move under `limits`.
+- Zones, access lists, Protection rules, the cache, ACME, GeoIP, telemetry,
+  `trusted_proxies` and the console carry over unchanged.
+
+**What it drops:**
+- 2.0 only proxies, so static-file (`root`) and fixed-response (`return`)
+  locations are dropped, and so are servers that had nothing else.
+- YAML comments are not carried over.
+
+**Unknown host names now get a 404.** 1.x answered a host name no server
+claimed with the first server of the listener. 2.0 answers it with `404`
+unless one site has `default: true`, so set that on the site that should
+catch everything else.
+
+A 1.x config:
+
+```yaml
+upstreams:
+  app:
+    servers:
+      - { addr: "10.0.0.5:8080" }
+      - { addr: "10.0.0.6:8080" }
+
+servers:
+  - listen: ["0.0.0.0:80"]
+    server_names: [app.example.com]
+    locations:
+      - path: /
+        return: { status: 301, body: "https://app.example.com" }
+
+  - listen: ["0.0.0.0:443"]
+    server_names: [app.example.com]
+    tls: { cert: certs/site.crt, key: certs/site.key }
+    settings: { websocket: false }
+    locations:
+      - path: /static/
+        root: ./public
+      - path: /
+        proxy: { pass: app, read_timeout: 30s }
+```
+
+becomes, as written by `rginx migrate`:
+
+```yaml
+# rginx 2.0 config, converted from a 1.x config by `rginx migrate`.
+# Comments of the 1.x file are not carried over.
+listen:
+  http:
+  - 0.0.0.0:80
+  https:
+  - 0.0.0.0:443
+  http2: true
+  http3: false
+certificates:
+  site:
+    cert: certs/site.crt
+    key: certs/site.key
+sites:
+  app_example_com:
+    domains:
+    - app.example.com
+    targets:
+    - addr: 10.0.0.5:8080
+    - addr: 10.0.0.6:8080
+    certificate: site
+    force_https: true
+    timeouts:
+      read: 30s
+    websockets: false
+```
+
+The report notes that the port-80 server became `force_https: true` (2.0
+redirects with `308`). It also notes that `/static/` was dropped and is now
+proxied like the rest of the site.
+
+The console's **Upstreams** page and its Settings tab for servers are
+replaced by the **Sites** page and **Settings → Listeners**. Metric labels
+that named an upstream pool now name the site.
+
 ## Features
 
-**Serving and proxying**
-- Virtual servers: several `listen` addresses, and `server_names` with exact
-  and `*.suffix` wildcard matching (nginx precedence).
-- Locations: exact (`= /path`) and longest-prefix match on the normalised
-  path (`%XX` escapes, `//`, `.` and `..` resolved, as nginx does). Each
-  location serves static files, proxies to an upstream, or returns a fixed
-  response.
-- Static files with MIME types, `Last-Modified` / `If-Modified-Since` (304),
-  `index.html` and path-traversal protection.
+**Sites and proxying**
+- **Sites**: each site answers its `domains` (exact names and `*.suffix`
+  wildcards; an exact match wins, then the longest wildcard) on every
+  listener. One site can be the `default: true` site for host names no site
+  claims; anything else gets a `404`.
+- **Paths**: a site's `paths:` override its settings, or send part of the
+  site to other targets. A path is an exact path (`= /path`) or a prefix,
+  and the longest one wins. Paths match the normalised request path (`%XX`
+  escapes, `//`, `.` and `..` resolved, as nginx does), and requests are
+  forwarded with their original path.
 - Streaming reverse proxy that sets `X-Forwarded-For`,
   `X-Forwarded-Proto` and `X-Forwarded-Host` (a trusted proxy's host and
-  scheme are kept), with per-location connect and read timeouts.
-- Upstream pools with **round-robin** (smooth weighted) or **least-connections**
-  balancing, per-peer weights, passive health checks (`max_fails` /
-  `fail_timeout`), and failover for GET/HEAD requests.
-- Upstreams over **HTTP/1.1, HTTPS, h2c, gRPC and gRPC over TLS**.
+  scheme are kept), with connect and read timeouts per site or path. rginx
+  only proxies; it serves no static files.
+- Load balancing across a site's targets, **round-robin** (smooth weighted)
+  or **least-connections**, with per-target weights, passive health checks
+  (`max_fails` / `fail_timeout`; a site's only target is never taken out),
+  and failover for GET/HEAD requests.
+- Targets over **HTTP/1.1, HTTPS, h2c, gRPC and gRPC over TLS**.
   Certificates are verified by default, with an optional CA bundle, SNI
   name and client certificate (mTLS).
 - **WebSocket** proxying, on by default, with an idle timeout.
 
 **TLS and protocols**
+- One `listen:` block for the HTTP and HTTPS addresses: port 80 by default,
+  plus port 443 as soon as a site has a certificate.
+- **Named certificates**, shared by sites and the admin console: PEM pairs or
+  **PFX / PKCS#12** files (password from a file, an environment variable or
+  inline; modern AES and legacy 3DES / RC2 files). Every one is loaded and
+  checked when the config loads, so a wrong password or a key that does not
+  match is reported before anything changes.
 - rustls TLS termination with SNI certificate selection.
 - **HTTP/2** via ALPN (on by default) and opt-in **HTTP/3** over QUIC.
+- **HTTPS redirect**: a site with a certificate redirects plain HTTP to
+  HTTPS (`308`) by default.
 - **Automatic certificates** from Let's Encrypt (ACME HTTP-01): issued in the
   background, renewed 30 days before expiry, hot-swapped without a restart.
-  Several ACME accounts, each server picks one.
+  Several ACME accounts, and each site picks one.
 
-**Security and traffic control** (per server or location, with inheritance)
+**Security and traffic control** (per site or path, with inheritance from
+`defaults`)
 - **Protection (WAF)**: 14 attack detectors, including SQL injection, XSS,
   command and code injection, SSRF, SSTI and file upload. Each one is off,
   detects only, blocks, or blocks and bans the client IP for a while.
@@ -168,13 +303,14 @@ binary looks for `rginx.yaml` in the current directory.
 
 **Asset cache**
 - One shared cache for the static assets (css, js, images, fonts, media,
-  wasm) that proxied upstreams serve: on disk, with small hot entries in
+  wasm) that a site's targets serve: on disk, with small hot entries in
   memory, following HTTP caching rules. Responses say `X-Cache: HIT`,
   `MISS`, `STALE`, `REVALIDATED` or `BYPASS`. The cache survives restarts.
 
 **Operations**
 - Zero-downtime `reload`: the config swaps atomically, listeners change
   without dropping connections, and a reload that fails rolls back.
+- `rginx migrate` converts a 1.x config to 2.0 and reports every change.
 - Access log in native or **W3C Extended** format, an error log, and an
   `X-Request-Id` on every response.
 - **Prometheus** `/metrics` and **OpenTelemetry** (OTLP) export of traces,
@@ -183,17 +319,26 @@ binary looks for `rginx.yaml` in the current directory.
 **Admin console** (optional, on its own port)
 - A **sign-in page** with sessions, "Remember me" and sign out, and six
   colour **themes** (dark by default, one light).
-- A live dashboard with uptime, connections, upstream health and request
+- A live dashboard with uptime, connections, target health and request
   rates by status class, streamed in real time.
 - A world **traffic map** of live request origins, as a flat map or a **3D
   globe**, with attacks in red or amber. It can download the GeoLite2
   database for you.
-- A **Settings** page for zones, access lists, servers and locations, ACME
-  accounts and GeoIP, and **Add proxy host** to set up a domain, backend and
-  TLS in one dialog. Every change is shown as a diff and validated before it
-  applies.
-- **Upstreams**, **Certificates**, **Protection** and **Cache** pages, the
-  last two with bans, live events, statistics and purge.
+- A **Sites** page: one card per site with its domains, certificate,
+  settings, paths and live target health, and one dialog to add or edit a
+  site (details, paths, SSL, Protection and limits), plus the defaults every
+  site inherits.
+- A **Certificates** page: add PEM or PFX certificates, **Check** one on the
+  server before saving, pick the console's certificate, and follow the ACME
+  certificates with **Renew now**.
+- A **Settings** page for zones, access lists, **listeners**, ACME accounts
+  and GeoIP.
+- Every change is shown as a diff and validated before it applies. An apply
+  rewrites `rginx.yaml` in a normalised layout, so YAML comments are lost;
+  the review says how many, and the previous file is kept as
+  `rginx.yaml.bak`.
+- **Protection** and **Cache** pages with bans, live events, statistics and
+  purge.
 - A raw YAML **config editor** with validation, autocompletion, a backup and
   automatic rollback.
 - An **update check** on the About page that tells you when a newer release
@@ -202,7 +347,11 @@ binary looks for `rginx.yaml` in the current directory.
 ## Screenshots
 
 These come from v1.0.0 running with made-up sample traffic (documentation IP
-addresses and a test GeoIP database, not real visitors).
+addresses and a test GeoIP database, not real visitors). In 2.0 the
+Upstreams page, the Add proxy host dialog and the Settings tab for servers
+are replaced by the Sites page and Settings → Listeners, and the
+Certificates page also manages named PEM and PFX certificates; their
+screenshots below still show 1.x.
 
 <table>
 <tr>
@@ -224,13 +373,13 @@ addresses and a test GeoIP database, not real visitors).
 <a href="screenshots/protection-events.png"><img src="screenshots/protection-events.png" alt="Table of blocked requests with country, attack type and matched pattern"></a></td>
 </tr>
 <tr>
-<td><b>Upstreams</b>: pools, protocols, peers and live health<br>
+<td><b>Upstreams (1.x)</b>: target pools, protocols and live health, now on the Sites page<br>
 <a href="screenshots/upstreams.png"><img src="screenshots/upstreams.png" alt="Upstreams page with pools over HTTP/1.1, HTTPS and gRPC, one peer down"></a></td>
-<td><b>Add proxy host</b>: domain, backend, WebSockets, access and TLS in one dialog<br>
+<td><b>Add proxy host (1.x)</b>: now the Sites page's <i>Add site</i> dialog<br>
 <a href="screenshots/add-proxy-host.png"><img src="screenshots/add-proxy-host.png" alt="Add proxy host dialog"></a></td>
 </tr>
 <tr>
-<td><b>Settings</b>: servers and locations, reviewed as a diff before applying<br>
+<td><b>Settings (1.x)</b>: every edit is reviewed as a diff before it applies; the servers tab is now <i>Listeners</i><br>
 <a href="screenshots/settings.png"><img src="screenshots/settings.png" alt="Settings page listing servers"></a></td>
 <td><b>Access lists</b>: IP rules and Basic-auth users<br>
 <a href="screenshots/access-lists.png"><img src="screenshots/access-lists.png" alt="Settings, Access lists tab with an expanded list of rules and users"></a></td>
@@ -238,7 +387,7 @@ addresses and a test GeoIP database, not real visitors).
 <tr>
 <td><b>Config editor</b>: raw YAML with Check and Apply &amp; reload<br>
 <a href="screenshots/editor.png"><img src="screenshots/editor.png" alt="YAML config editor"></a></td>
-<td><b>Certificates</b>: ACME certificates and their status<br>
+<td><b>Certificates (1.x)</b>: ACME certificates and their status; 2.0 adds named PEM and PFX certificates<br>
 <a href="screenshots/certificates.png"><img src="screenshots/certificates.png" alt="Certificates page with issued certificates"></a></td>
 </tr>
 <tr>
@@ -259,122 +408,166 @@ every change; it catches mistakes without touching the running server.
 ```yaml
 error_log: { level: info }        # add `path: logs/error.log` to log to a file
 
-servers:
-  - listen: ["0.0.0.0:8080"]
-    server_names: [example.com, "*.example.com"]
+sites:
+  app:
+    domains: [example.com, "*.example.com"]   # quote a wildcard: * is YAML syntax
     access_log: { path: logs/access.log }
-    locations:
-      - path: /
-        root: ./public
+    targets:
+      - addr: 127.0.0.1:3000
 ```
 
-### Static files, proxying and fixed responses
+Without a `listen:` block rginx listens on `0.0.0.0:80`, and on `0.0.0.0:443`
+too once a site has a certificate. A request for a host name no site claims
+gets `404`, unless one site has `default: true`.
 
-Each location does exactly one of three things: serve files from `root`,
-`proxy` to an upstream, or `return` a fixed response.
+### Sites and load balancing
 
-```yaml
-locations:
-  - path: "= /health"               # exact match (quote it: YAML)
-    return: { status: 200, body: ok }
-
-  - path: /assets/                  # longest-prefix match
-    root: ./public
-
-  - path: /
-    proxy:
-      pass: backend                 # an upstream pool name (below)
-      connect_timeout: 5s
-      read_timeout: 60s
-```
-
-### Upstreams and load balancing
+A site is some domain names, the `targets` they forward to, and the settings
+for that traffic:
 
 ```yaml
-upstreams:
-  backend:
+sites:
+  shop:                             # name: letters, digits, - and _
+    domains: [shop.example.com, www.shop.example.com]
     method: least_conn              # or round_robin (default)
-    servers:
+    targets:
       - addr: 10.0.0.11:3000
-        weight: 2
+        weight: 2                   # default 1
         max_fails: 3                # 3 failures within fail_timeout…
-        fail_timeout: 10s           # …takes the peer out for 10 s
+        fail_timeout: 10s           # …take the target out for 10 s
       - addr: 10.0.0.12:3000
+    timeouts: { connect: 5s, read: 60s }   # the defaults
+
+  fallback:
+    default: true                   # answers host names no site claims
+    targets:
+      - addr: 10.0.0.13:3000
 ```
 
-### Upstream protocols: HTTPS, h2c and gRPC
+An exact domain wins over a wildcard, and the longest wildcard wins over a
+shorter one (`*.example.com` matches `a.example.com` and `a.b.example.com`,
+not `example.com`). Two sites can't claim the same domain, and only one
+site can be the default. A site's only target is never taken out of
+rotation, and `max_fails: 0` turns the health check off for a target.
 
-Each pool sets the `protocol` rginx speaks to it: `http` (HTTP/1.1, the
-default), `https` (TLS; HTTP/2 or HTTP/1.1 by ALPN), `h2c` (cleartext
-HTTP/2), `grpc` or `grpcs` (gRPC over TLS). TLS upstreams are verified
-against the system's trust store unless you say otherwise:
+### Paths
+
+A site's `paths:` override its settings, and optionally its targets, for
+part of its URL space:
 
 ```yaml
-upstreams:
-  api:
-    protocol: https
-    tls:                            # optional; https and grpcs only
-      ca: /etc/rginx/internal-ca.pem   # trust only this CA bundle
-      server_name: api.internal        # SNI and certificate name
-      cert: /etc/rginx/client.pem      # client certificate (mTLS)…
-      key: /etc/rginx/client.key       # …and its key
-      # verify: false               # accept any certificate (logged as a warning)
-    servers:
-      - addr: 10.0.0.5:443
+rate_limit_zones:
+  per_ip: { key: ip, rate: 10r/s }
 
-  grpc_backend:
-    protocol: grpc
-    servers:
-      - addr: 10.0.0.9:50051        # grpc peers need an explicit port
+sites:
+  app:
+    domains: [app.example.com]
+    targets: [{ addr: 10.0.0.5:8080 }]
+    paths:
+      - path: /api/                     # a prefix
+        timeouts: { read: 120s }
+        limits: { rate: { zone: per_ip, burst: 5 } }
+      - path: "= /healthz"              # an exact path (quote it: YAML)
+        protection: false
+      - path: /rpc/
+        protocol: grpc                  # this path's own backend
+        targets:
+          - addr: 10.0.0.9:50051
 ```
 
-gRPC clients must reach rginx over HTTP/2, which means a TLS listener (plain
-listeners speak HTTP/1.1). Errors rginx itself produces for a gRPC call are
-sent as gRPC status codes.
+An exact path wins; otherwise the longest prefix does. Prefixes are plain
+string prefixes, as in nginx (`/api` also matches `/apiary`; write `/api/`
+for the directory). The request is forwarded with its original path: no
+prefix is stripped.
 
-### WebSockets
+### Listeners, HTTP/2 and HTTP/3
 
-WebSockets work through every proxy location with no configuration. Turn
-them off, or change the idle timeout, per server or location:
+One `listen:` block says where rginx accepts traffic, and every site answers
+on every listener:
 
 ```yaml
-defaults:
-  websocket: true                   # default; false answers handshakes with 400
-  websocket_idle_timeout: 1h        # close a tunnel after this long without traffic
+listen:
+  http: ["0.0.0.0:80"]      # plain HTTP; [] = none
+  https: ["0.0.0.0:443"]    # TLS; needs a site with a certificate
+  http2: true               # default; false = HTTP/1.1 only on https
+  http3: true               # opt-in; HTTP/3 over QUIC on the https ports (UDP)
 
-servers:
-  - listen: ["0.0.0.0:443"]
-    server_names: [app.example.com]
-    tls: { acme: true }
-    locations:
-      - path: /api/
-        settings: { websocket: false }
-        proxy: { pass: app }
-      - path: /
-        proxy: { pass: app }
+certificates:
+  main: { cert: certs/site.crt, key: certs/site.key }
+
+sites:
+  app:
+    domains: [app.example.com]
+    certificate: main
+    targets: [{ addr: 127.0.0.1:3000 }]
 ```
 
-WebSockets run over HTTP/1.1. Browsers on an HTTP/2 or HTTP/3 connection open
-them on a separate HTTP/1.1 connection, so `wss://` works on TLS listeners.
+Plain-HTTP listeners speak HTTP/1.1. On the https listeners the certificate
+is picked by SNI, from the site whose domains match.
 
-### TLS, HTTP/2 and HTTP/3
+### Certificates: PEM and PFX
+
+Certificates are declared once, by name, and used by sites
+(`certificate: <name>`) and by the admin console. Each one is a PEM pair or a
+PFX / PKCS#12 file:
 
 ```yaml
-servers:
-  - listen: ["0.0.0.0:443"]
-    server_names: [example.com]
-    tls:
-      cert: /etc/rginx/example.com/fullchain.pem
-      key: /etc/rginx/example.com/privkey.pem
-    http2: true                     # default; false = HTTP/1.1 only
-    http3: true                     # opt-in; uses UDP on the same port
+certificates:
+  main:                                   # PEM
+    cert: certs/site.crt                  # the leaf first, then the intermediates
+    key: certs/site.key
+  wildcard:                               # PFX / PKCS#12
+    pfx: certs/wildcard.example.com.pfx
+    password_file: certs/wildcard.pass    # the password is the file's first line
+    # password_env: WILDCARD_PFX_PASSWORD # ...or an environment variable
+    # password: "..."                     # ...or inline (prefer the other two)
+
+sites:
+  shop:
+    domains: [shop.example.com]
+    certificate: main
+    targets: [{ addr: 10.0.0.5:8080 }]
+  wiki:
+    domains: ["*.example.com"]
+    certificate: wildcard
+    targets: [{ addr: 10.0.0.6:8080 }]
 ```
+
+A PFX without a password needs no password source. Modern files (AES, as
+current Windows and OpenSSL 3 export them) and legacy ones (3DES / RC2) are
+both read. Paths are relative to the working directory of the rginx process.
+Every certificate is loaded when the config is checked or loaded, so
+`check-config` already reports an unreadable file, a wrong PFX password, a
+key that doesn't match the certificate or a PEM file whose first certificate
+isn't the leaf. A renewed certificate file takes effect on the next reload.
+
+### HTTPS redirect
+
+A site with a certificate redirects plain-HTTP requests to HTTPS with a
+`308` (which keeps the method and body). Set `force_https: false` to keep
+serving it over plain HTTP too:
+
+```yaml
+certificates:
+  main: { cert: certs/site.crt, key: certs/site.key }
+
+sites:
+  app:
+    domains: [app.example.com]
+    certificate: main
+    force_https: false              # default true with a certificate
+    targets: [{ addr: 127.0.0.1:3000 }]
+```
+
+The ACME challenge is never redirected. A request that a trusted proxy marks
+`X-Forwarded-Proto: https` counts as HTTPS, so rginx behind a TLS-terminating
+proxy or CDN doesn't loop.
 
 ### Automatic certificates (Let's Encrypt)
 
-Set `tls: { acme: true }` on a server and add an `acme:` block. Let's Encrypt
-must be able to reach **port 80** on your domain, so keep a plain-HTTP server
-for the same names:
+Set `certificate: acme` on a site and add an `acme:` block. Let's Encrypt
+must be able to reach **port 80** on your domains, so keep the plain-HTTP
+listener (the default) reachable:
 
 ```yaml
 acme:
@@ -382,47 +575,103 @@ acme:
   storage: ./acme                   # account key + certificates
   staging: false                    # true while testing (higher rate limits)
 
-servers:
-  - listen: ["0.0.0.0:80"]
-    server_names: [example.com, www.example.com]
-    locations:
-      - path: /
-        return: { status: 200, body: ok }
-
-  - listen: ["0.0.0.0:443"]
-    server_names: [example.com, www.example.com]
-    tls: { acme: true }
-    locations:
-      - path: /
-        proxy: { pass: backend }
+sites:
+  www:
+    domains: [example.com, www.example.com]   # one certificate for both
+    certificate: acme
+    targets: [{ addr: 127.0.0.1:3000 }]
 ```
 
 Certificates are checked every 12 hours and renewed when fewer than 30 days
-remain. HTTP-01 can't prove wildcards, so use exact names only. For several
-ACME accounts, see the manual in the archive.
+remain. HTTP-01 can't prove wildcards, so a site with a `*.` domain needs a
+named certificate instead. With several ACME accounts, a site picks one with
+`certificate: { acme: <account> }`; see the manual in the archive.
 
-### Per-location settings
+### Target protocols: HTTPS, h2c and gRPC
 
-Gzip, body size, rate and concurrency limits, Protection, WebSockets, access
-lists and the asset cache cascade from `defaults` to each server's `settings`
-to each location's `settings`. The closest scope wins, field by field:
+Each site (or path with its own targets) sets the `protocol` rginx speaks to
+its targets: `http` (HTTP/1.1, the default), `https` (TLS; HTTP/2 or
+HTTP/1.1 by ALPN), `h2c` (cleartext HTTP/2), `grpc` or `grpcs` (gRPC over
+TLS). TLS targets are verified against the system's trust store unless you
+say otherwise:
+
+```yaml
+sites:
+  api:
+    domains: [api.example.com]
+    protocol: https
+    target_tls:                       # optional; https and grpcs only
+      ca: /etc/rginx/internal-ca.pem     # trust only this CA bundle
+      server_name: api.internal          # SNI and certificate name
+      cert: /etc/rginx/client.pem        # client certificate (mTLS)…
+      key: /etc/rginx/client.key         # …and its key
+      # verify: false                 # accept any certificate (logged as a warning)
+    targets:
+      - addr: 10.0.0.5:443
+
+  grpc:
+    domains: [grpc.example.com]
+    protocol: grpc
+    targets:
+      - addr: 10.0.0.9:50051          # grpc targets need an explicit port
+```
+
+gRPC clients must reach rginx over HTTP/2, which means an https listener
+(plain listeners speak HTTP/1.1). Errors rginx itself produces for a gRPC
+call are sent as gRPC status codes.
+
+### WebSockets
+
+WebSockets work through every site with no configuration. Turn them off, or
+change the idle timeout, in `defaults`, on a site or on a path:
+
+```yaml
+certificates:
+  main: { cert: certs/site.crt, key: certs/site.key }
+
+defaults:
+  websockets: true                  # default; false answers handshakes with 400
+  websocket_idle_timeout: 1h        # close a tunnel after this long without traffic
+
+sites:
+  app:
+    domains: [app.example.com]
+    certificate: main
+    targets: [{ addr: 127.0.0.1:3000 }]
+    paths:
+      - path: /api/
+        websockets: false           # this path opts out
+```
+
+WebSockets run over HTTP/1.1. Browsers on an HTTP/2 or HTTP/3 connection open
+them on a separate HTTP/1.1 connection, so `wss://` works on https listeners.
+
+### Defaults and inheritance
+
+Protection, access lists, the asset cache, WebSockets, the limits, gzip and
+timeouts cascade from `defaults` to each site to each of its paths. The
+closest scope wins, field by field:
 
 ```yaml
 defaults:
   gzip: { enabled: true, min_length: 1024, level: 6,
           types: [text/html, text/css, application/javascript, application/json] }
-  max_body_size: 10m
+  limits: { max_body_size: 10m }
+  access_log: { path: logs/access.log }   # every site that sets none
 
-servers:
-  - listen: ["0.0.0.0:8080"]
-    settings:
-      max_body_size: 50m            # this server only
-    locations:
+sites:
+  files:
+    domains: [files.example.com]
+    targets: [{ addr: 127.0.0.1:3000 }]
+    limits:
+      max_body_size: 50m            # this site only
+    paths:
       - path: /download/
-        settings:
-          gzip: { enabled: false }  # this location only
-        root: ./files
+        gzip: { enabled: false }    # this path only
 ```
+
+`access_log` is set in `defaults` or on a site, and `force_https` on a site
+only.
 
 ### Rate limiting
 
@@ -432,9 +681,17 @@ rate_limit_zones:
     key: ip                         # or { header: X-API-Key }
     rate: 10r/s                     # or N r/m
 
-# in a location (or server / defaults):
-settings:
-  rate_limit: { zone: per_ip, burst: 20 }   # status: 429 by default
+sites:
+  app:
+    domains: [app.example.com]
+    targets: [{ addr: 127.0.0.1:3000 }]
+    limits:
+      rate: { zone: per_ip, burst: 20 }      # status: 429 by default
+    paths:
+      - path: /login
+        limits: { rate: { burst: 5 } }       # same zone, a smaller burst
+      - path: /static/
+        limits: { rate: { enabled: false } } # no rate limit here
 ```
 
 ### Concurrency limiting
@@ -444,8 +701,12 @@ conn_limit_zones:
   per_ip_conn:
     key: ip
 
-settings:
-  limit_conn: { zone: per_ip_conn, limit: 4 }   # status: 503 by default
+sites:
+  files:
+    domains: [files.example.com]
+    targets: [{ addr: 127.0.0.1:3000 }]
+    limits:
+      connections: { zone: per_ip_conn, limit: 4 }   # status: 503 by default
 ```
 
 ### Protection (WAF)
@@ -467,11 +728,13 @@ waf:
     csrf: allow                     # csrf can't be block_ip
     # … 14 rules in all; omitted rules are off
 
-servers:
-  - listen: ["0.0.0.0:443"]
-    locations:
+sites:
+  app:
+    domains: [app.example.com]
+    targets: [{ addr: 127.0.0.1:3000 }]
+    paths:
       - path: /internal/
-        settings: { waf: false }    # opt a location (or a server) out
+        protection: false           # opt a path (or a whole site) out
 ```
 
 The console's **Protection** page edits the rules (its *Enable protection*
@@ -482,8 +745,8 @@ survive reloads and are cleared on restart.
 
 ### Access lists
 
-Named lists restrict a server or location by client IP, by HTTP Basic login,
-or both:
+Named lists restrict a site or path by client IP, by HTTP Basic login, or
+both:
 
 ```yaml
 access_lists:
@@ -496,16 +759,18 @@ access_lists:
     users:
       alice: $argon2id$v=19$...     # from `rginx hash-password`
 
-servers:
-  - server_names: [admin.example.com]
-    settings:
-      access_list: office           # every location of this server…
-    locations:
+certificates:
+  main: { cert: certs/site.crt, key: certs/site.key }
+
+sites:
+  intranet:
+    domains: [intranet.example.com]
+    certificate: main
+    access_list: office             # the whole site…
+    targets: [{ addr: 127.0.0.1:3000 }]
+    paths:
       - path: /public/
-        settings: { access_list: none }   # …except this one
-        proxy: { pass: app }
-      - path: /
-        proxy: { pass: app }
+        access_list: none           # …except this path
 ```
 
 A denied IP gets `403`; a missing or wrong login gets `401`, so the browser
@@ -516,30 +781,32 @@ Access lists** edits the lists and hashes new passwords for you.
 
 ### Asset cache
 
-Add a `cache:` block and switch `cache_assets` on where you want static
-assets from your upstreams cached:
+Add a `cache:` block and set `cache: true` on the sites (or paths) whose
+static assets you want cached:
 
 ```yaml
 cache:
   path: ./cache                     # a dedicated directory
   max_size: 1GB                     # least recently used entries go first
   memory_size: 64MB                 # small hot entries are also kept in memory
-  default_ttl: 1h                   # when the upstream sends no freshness
+  default_ttl: 1h                   # when the target sends no freshness
 
-servers:
-  - server_names: [app.example.com]
-    settings:
-      cache_assets: true            # default false; proxy locations only
-    locations:
-      - path: /
-        proxy: { pass: app }
+sites:
+  app:
+    domains: [app.example.com]
+    cache: true                     # default false
+    targets: [{ addr: 127.0.0.1:3000 }]
+    paths:
+      - path: /api/
+        cache: false                # never for this path
 ```
 
 Only assets by file extension (css, js, images, fonts, media, wasm, ...) are
-cached, following the upstream's `Cache-Control` and `Expires`; responses
+cached, following the target's `Cache-Control` and `Expires`; responses
 with cookies, credentials or `private` are left alone. Every response on
-those locations carries `X-Cache` (`HIT`, `MISS`, `STALE`, `REVALIDATED` or
-`BYPASS`). The console's **Cache** page shows its size, hit ratio and top
+those sites and paths carries `X-Cache` (`HIT`, `MISS`, `STALE`,
+`REVALIDATED` or `BYPASS`). `cache: true` without a `cache:` block is
+refused by `check-config`. The console's **Cache** page shows its size, hit ratio and top
 hosts, and purges everything, one host, or a path prefix.
 
 ### Running behind another proxy or CDN
@@ -552,7 +819,7 @@ and the map then use that IP. Untrusted peers can't spoof it.
 trusted_proxies: ["10.0.0.0/8", "203.0.113.7"]
 ```
 
-When rginx itself proxies, the upstream gets `X-Forwarded-For`,
+When rginx itself proxies, the target gets `X-Forwarded-For`,
 `X-Forwarded-Proto` and `X-Forwarded-Host` (the host the client asked for;
 an inbound one is passed on only from a trusted proxy). `X-Forwarded-Proto`
 is rginx's own scheme, unless a trusted proxy sent `http` or `https`: then
@@ -562,9 +829,14 @@ that one, so a TLS proxy in front of a plain rginx listener still reports
 ### Logs
 
 ```yaml
-servers:
-  - listen: ["0.0.0.0:8080"]
-    access_log: { path: logs/access.log, format: w3c }   # or native (default)
+defaults:
+  access_log: { path: logs/access.log }          # every site that sets none
+
+sites:
+  app:
+    domains: [app.example.com]
+    access_log: { path: logs/app.log, format: w3c }   # or native (default)
+    targets: [{ addr: 127.0.0.1:3000 }]
 ```
 
 Every response carries an `X-Request-Id`, which is also written to the
@@ -589,8 +861,8 @@ public ports.
      listen: "127.0.0.1:9090"         # loopback needs no TLS
      username: admin
      password_hash: "$argon2id$..."   # output of step 1
-     # A non-loopback listen requires TLS:
-     # tls: { cert: /path/admin.pem, key: /path/admin-key.pem }
+     # A non-loopback listen requires TLS, with a name from certificates:
+     # tls: { certificate: main }
    ```
 
 3. Open `http://127.0.0.1:9090` and sign in on the sign-in page. A session
@@ -600,16 +872,31 @@ public ports.
 
 Keep the console on loopback, or behind a VPN or firewall. Edits made in the
 console are shown as a diff and validated first, written atomically with a
-`.bak` copy, and rolled back automatically if the reload fails. The file on
+`.bak` copy, and rolled back automatically if the reload fails. Edits on the
+Sites, Certificates and Settings pages rewrite the whole file from its parsed
+form, so YAML comments are lost (the review says how many lines). The file on
 disk is always your recovery path.
 
-The console and a server can't share a TCP port: `check-config` refuses a
-server `listen` on the console's port (e.g. both on `0.0.0.0:9090`).
+- **Sites** shows one card per site (domains, certificate, settings, paths
+  and live target health). **Add site** / **Edit** open one dialog with the
+  details and targets, the paths, the certificate and HTTPS redirect, and
+  Protection, access list, cache and limits. **Edit defaults** sets what
+  every site inherits.
+- **Certificates** adds and edits named PEM or PFX certificates (the files
+  must already be on the server; the console doesn't upload them),
+  **Check**s one before saving, picks the console's own certificate, and
+  lists the ACME certificates with **Renew now**.
+- **Settings** has tabs for rate and connection zones, access lists,
+  **Listeners** (the `listen:` block), ACME accounts and GeoIP.
+
+The console and the listeners can't share a TCP port: `check-config` refuses
+a `listen.http` or `listen.https` address on the console's port (e.g. both
+on `0.0.0.0:9090`).
 
 ### Admin console behind a reverse proxy
 
 To open the console as `https://admin.example.com`, keep it on loopback
-and proxy to it from a server of the same rginx:
+and proxy to it from a site of the same rginx:
 
 ```yaml
 trusted_proxies: ["127.0.0.1", "::1"]
@@ -619,27 +906,29 @@ management:
   username: admin
   password_hash: "$argon2id$..."
 
-servers:
-  - listen: ["0.0.0.0:443"]
-    server_names: ["admin.example.com"]
-    tls: { acme: true }               # or { cert: ..., key: ... }
-    settings: { waf: false }          # see below
-    locations:
-      - path: /
-        proxy: { pass: "http://127.0.0.1:9091" }
+certificates:
+  admin: { cert: certs/admin-cert.pem, key: certs/admin-key.pem }
+
+sites:
+  console:
+    domains: [admin.example.com]
+    certificate: admin                # or acme
+    protection: false                 # see below
+    targets:
+      - addr: 127.0.0.1:9091
 ```
 
 - The proxy rewrites `Host`, so the console checks the browser's `Origin`
   against `X-Forwarded-Host` / `X-Forwarded-Proto` instead, and believes
   them only from an address in `trusted_proxies`. Without that, sign-in
   fails with "cross-site request refused".
-- Point `pass` at the `management.listen` address itself (an IP or
-  `localhost`): only then does rginx let the console's session cookie
+- Point the site's target at the `management.listen` address itself (an IP
+  or `localhost`): only then does rginx let the console's session cookie
   through to it.
 - Protection can flag some legitimate console saves (a form value that is a
   URL to a private address, such as an OTLP endpoint on `127.0.0.1`, or
   config text with `<script>` or `../../`). The console already requires
-  sign-in, so `settings: { waf: false }` on its server is recommended.
+  sign-in, so `protection: false` on its site is recommended.
 - Behind nginx instead, add nginx's address to `trusted_proxies` and either
   keep the host (`proxy_set_header Host $host;`) or forward it
   (`proxy_set_header X-Forwarded-Host $host;` and
@@ -709,10 +998,12 @@ scrape_configs:
       - targets: ["127.0.0.1:9090"]
 ```
 
-Series include requests by status class, request and upstream latency
+Series include requests by status class, request and target latency
 histograms, active connections, uptime and build info, plus Protection
-detections and bans, access list decisions, upstream TLS errors, WebSocket
-tunnels and the asset cache's results, size and purges.
+detections and bans, access list decisions, TLS errors to targets, WebSocket
+tunnels and the asset cache's results, size and purges. Series about a
+target pool are labelled with the site's name (`<site> <path>` for a path
+with its own targets).
 
 ### OpenTelemetry
 
