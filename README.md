@@ -14,7 +14,7 @@ or automatic Let's Encrypt ones, and Prometheus / OpenTelemetry
 observability.
 
 This repository publishes the **prebuilt binaries**. The source code is
-private. The current release is **v2.0.0**; release numbers follow semantic
+private. The current release is **v2.0.1**; release numbers follow semantic
 versioning. 2.0 replaced the 1.x `servers` / `upstreams` / `locations` config
 with sites: a 1.x config is refused until you convert it with
 `rginx migrate` (see [Upgrading from 1.x](#upgrading-from-1x)).
@@ -67,8 +67,8 @@ Get the latest build from the
 
 | Platform | File |
 |---|---|
-| Linux x86_64 | `rginx-linux-v2.0.0-x86_64.tar.gz` |
-| Windows x86_64 | `rginx-windows-v2.0.0-x86_64.zip` |
+| Linux x86_64 | `rginx-linux-v2.0.1-x86_64.tar.gz` |
+| Windows x86_64 | `rginx-windows-v2.0.1-x86_64.zip` |
 
 Each archive holds the binary, a commented example config
 (`rginx.example.yaml`) and the full reference manual (`README.md`). Every
@@ -76,12 +76,12 @@ archive has a `.sha256` file next to it. Check it before you run the binary:
 
 ```bash
 # Linux
-sha256sum -c rginx-linux-v2.0.0-x86_64.tar.gz.sha256
+sha256sum -c rginx-linux-v2.0.1-x86_64.tar.gz.sha256
 ```
 
 ```powershell
 # Windows: compare with the hash in the .sha256 file
-(Get-FileHash .\rginx-windows-v2.0.0-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\rginx-windows-v2.0.1-x86_64.zip -Algorithm SHA256).Hash.ToLower()
 ```
 
 ## Quick start
@@ -89,8 +89,8 @@ sha256sum -c rginx-linux-v2.0.0-x86_64.tar.gz.sha256
 **Linux**
 
 ```bash
-tar xzf rginx-linux-v2.0.0-x86_64.tar.gz
-cd rginx-linux-v2.0.0-x86_64
+tar xzf rginx-linux-v2.0.1-x86_64.tar.gz
+cd rginx-linux-v2.0.1-x86_64
 ./rginx check-config -c rginx.example.yaml   # validate, like nginx -t
 ./rginx run -c rginx.example.yaml            # run in the foreground
 ```
@@ -98,8 +98,8 @@ cd rginx-linux-v2.0.0-x86_64
 **Windows (PowerShell)**
 
 ```powershell
-Expand-Archive .\rginx-windows-v2.0.0-x86_64.zip -DestinationPath .
-cd .\rginx-windows-v2.0.0-x86_64
+Expand-Archive .\rginx-windows-v2.0.1-x86_64.zip -DestinationPath .
+cd .\rginx-windows-v2.0.1-x86_64
 .\rginx.exe check-config -c rginx.example.yaml
 .\rginx.exe run -c rginx.example.yaml
 ```
@@ -154,7 +154,9 @@ before it writes anything. Run it from the directory rginx runs in, because
 certificate paths are relative to it.
 
 **What it converts:**
-- Listen addresses become one `listen:` block.
+- Listen addresses become one `listen:` block. A 1.x config with no servers
+  (only the admin console) gets no `listen:` block, so 2.0's defaults apply
+  (port 80, and 443 once a site has a certificate); the report says so.
 - Each server with a proxy location becomes a site.
 - Its `/` upstream becomes the site's targets, and its other proxy locations
   become paths.
@@ -280,9 +282,13 @@ that named an upstream pool now name the site.
 - **HTTP/2** via ALPN (on by default) and opt-in **HTTP/3** over QUIC.
 - **HTTPS redirect**: a site with a certificate redirects plain HTTP to
   HTTPS (`308`) by default.
-- **Automatic certificates** from Let's Encrypt (ACME HTTP-01): issued in the
-  background, renewed 30 days before expiry, hot-swapped without a restart.
-  Several ACME accounts, and each site picks one.
+- **Automatic certificates** from Let's Encrypt, validated over port 443
+  (TLS-ALPN-01) or port 80 (HTTP-01), so they work even when your provider
+  blocks inbound port 80: issued in the background, renewed 30 days before
+  expiry, hot-swapped without a restart. Several ACME accounts, and each site
+  picks one. A failed attempt logs Let's Encrypt's own reason.
+- **Original Host header** (`preserve_host`) for apps that build links from
+  the Host they receive; on by default for sites added in the console.
 
 **Security and traffic control** (per site or path, with inheritance from
 `defaults`)
@@ -450,6 +456,29 @@ not `example.com`). Two sites can't claim the same domain, and only one
 site can be the default. A site's only target is never taken out of
 rotation, and `max_fails: 0` turns the health check off for a target.
 
+#### Preserving the Host header
+
+By default rginx sends the target its own address as `Host` (like nginx) and
+the client's host in `X-Forwarded-Host`. An app that builds absolute links or
+redirects from the `Host` it receives (and ignores `X-Forwarded-Host`) then
+sends visitors to its internal address. `preserve_host: true` sends the
+client's `Host` instead (`:authority` for HTTP/2 and gRPC targets); TLS to the
+target still uses `target_tls.server_name` or the target address:
+
+```yaml
+sites:
+  app:
+    domains: [app.example.com]
+    preserve_host: true             # default false; also in defaults: and paths:
+    targets: [{ addr: 10.0.0.20:5000 }]
+```
+
+Sites added from the admin console start with "Send the original Host
+header" on (`preserve_host: true`); switch it off in the site's Details tab.
+rginx also sends `X-Forwarded-Proto`, so let your app trust rginx for it (for
+example ASP.NET Core's forwarded-headers middleware, Express's
+`trust proxy`), or its links say `http://` behind HTTPS.
+
 ### Paths
 
 A site's `paths:` override its settings, and optionally its targets, for
@@ -504,6 +533,11 @@ sites:
 
 Plain-HTTP listeners speak HTTP/1.1. On the https listeners the certificate
 is picked by SNI, from the site whose domains match.
+
+Leave `listen:` out for the defaults: port 80, plus 443 as soon as a site has
+a certificate. `check-config` refuses a config whose sites can't receive
+traffic: no listeners at all, a site with a certificate but no https
+listener, or an ACME site whose challenge has no listener to answer on.
 
 ### Certificates: PEM and PFX
 
@@ -566,14 +600,16 @@ proxy or CDN doesn't loop.
 ### Automatic certificates (Let's Encrypt)
 
 Set `certificate: acme` on a site and add an `acme:` block. Let's Encrypt
-must be able to reach **port 80** on your domains, so keep the plain-HTTP
-listener (the default) reachable:
+proves you control the domain by connecting to it from the internet, on
+**port 443** (TLS-ALPN-01) or **port 80** (HTTP-01). Behind a router, forward
+TCP 443 (and 80, if you use it) to rginx:
 
 ```yaml
 acme:
   email: admin@example.com
   storage: ./acme                   # account key + certificates
   staging: false                    # true while testing (higher rate limits)
+  challenge: auto                   # default: 443 first, then 80; or tls-alpn-01 / http-01
 
 sites:
   www:
@@ -583,8 +619,13 @@ sites:
 ```
 
 Certificates are checked every 12 hours and renewed when fewer than 30 days
-remain. HTTP-01 can't prove wildcards, so a site with a `*.` domain needs a
-named certificate instead. With several ACME accounts, a site picks one with
+remain. With `auto`, rginx tries port 443 when it has an https listener and
+falls back to port 80; `tls-alpn-01` alone is the choice when your provider
+blocks inbound port 80, and an account can set its own `challenge:`. When an
+attempt fails, the log and the Certificates page show Let's Encrypt's reason
+(for example a timeout connecting to your public address). Neither challenge
+can prove wildcards, so a site with a `*.` domain needs a named certificate
+instead. With several ACME accounts, a site picks one with
 `certificate: { acme: <account> }`; see the manual in the archive.
 
 ### Target protocols: HTTPS, h2c and gRPC
